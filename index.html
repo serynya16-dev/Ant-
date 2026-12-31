@@ -50,6 +50,7 @@ pre{white-space:pre-wrap;color:var(--dim);font-size:13px}
 <div class="huge" id="bv">–</div><div class="c">вольт на батарее</div>
 <div class="g"><div>Разброс ячеек<b id="bd">–</b></div><div>Средняя ячейка<b id="ba">–</b></div>
 <div>Минимальная<b id="bl">–</b></div><div>Максимальная<b id="bh">–</b></div>
+<div>Ёмкость АКБ<b id="bcap">–</b></div><div>Остаток<b id="brem">–</b></div>
 <div>Заряд<b id="bs">–</b></div><div>Температуры, °C<b id="bt">–</b></div></div>
 <div id="cells">Подключи БМС</div>
 <p class="c">Синяя рамка: минимальная ячейка. Жёлтая: максимальная.</p>
@@ -86,8 +87,8 @@ function onData(e){
   for(let k=0;k<f[9];k++,o+=2)cells.push(u(o)/1000);
   for(let k=0;k<f[8]+2;k++,o+=2)temps.push(s(o));
   let ah=(u(o+16)+u(o+18)*65536)/1e6;
-  const soc=u(o+4); if(!(ah>=0&&ah<1000))ah=60*soc/100;
-  const r={t:Date.now(),v:u(o)/100,i:s(o+2)/10,soc,ah,spd:fresh(),d:dist,lo:Math.min(...cells),hi:Math.max(...cells),temp:temps.join('/')};
+  const soc=u(o+4),cap=(u(o+12)+u(o+14)*65536)/1e6; if(!(ah>=0&&ah<1000))ah=60*soc/100;
+  const r={t:Date.now(),v:u(o)/100,i:s(o+2)/10,soc,ah,cap:cap>0&&cap<1000?cap:null,spd:fresh(),d:dist,lo:Math.min(...cells),hi:Math.max(...cells),temp:temps.join('/')};
   rows.push(r);imax=Math.max(imax,Math.abs(r.i));
   if(run){if(Math.abs(r.i)>run.i)run.i=Math.abs(r.i);run.v=Math.min(run.v,r.v);run.p=Math.max(run.p,Math.abs(r.v*r.i))}
   if(rows.length%20==0){save();graphs()}
@@ -117,7 +118,7 @@ function battery(r){
   if(view!='bat'||!cells.length)return;
   const lo=Math.min(...cells),hi=Math.max(...cells);
   const set={bv:r.v.toFixed(2),bd:Math.round((hi-lo)*1000)+' мВ',ba:(cells.reduce((a,b)=>a+b)/cells.length).toFixed(3)+' В',
-    bl:'№'+(cells.indexOf(lo)+1)+': '+lo.toFixed(3),bh:'№'+(cells.indexOf(hi)+1)+': '+hi.toFixed(3),bs:r.soc+'%',bt:r.temp};
+    bl:'№'+(cells.indexOf(lo)+1)+': '+lo.toFixed(3),bh:'№'+(cells.indexOf(hi)+1)+': '+hi.toFixed(3),bs:r.soc+'%',bcap:r.cap?r.cap.toFixed(1)+' А·ч':'–',brem:r.ah!=null?r.ah.toFixed(2)+' А·ч':'–',bt:r.temp};
   for(const k in set)$(k).textContent=set[k];
   $('cells').innerHTML=cells.map((v,n)=>'<div class="'+(hi>lo&&v==lo?'lo':hi>lo&&v==hi?'hi':'')+'">'+(n+1)+'<b>'+v.toFixed(3)+'</b><i style="width:'+Math.max(5,Math.min(100,(v-3)/1.2*100))+'%"></i></div>').join('');
 }
