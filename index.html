@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ANT лог</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef2f3;--fg:#10242b;--card:#fff;--a:#c25100;--v:#0a67b1}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1a20;--fg:#e8f0f2;--card:#15272f;--a:#ffa14a;--v:#62b8ff}}
+body{margin:0;padding:12px;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}
+button{font:inherit;padding:12px;border:0;border-radius:8px;background:var(--v);color:var(--bg);margin:0 4px 8px 0}
+.big{font-size:64px;font-weight:700;color:var(--a);line-height:1.1}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.g div,pre,canvas{background:var(--card);border-radius:8px;padding:8px;margin:0}
+b{display:block;font-size:24px}
+canvas{width:100%;box-sizing:border-box;margin-top:8px}
+pre{white-space:pre-wrap;word-break:break-all;margin-top:8px;font-size:13px}
+</style></head><body>
+<button id="con">Подключить БМС</button><button id="csv">Скачать CSV</button><button id="clr">Новая поездка</button>
+<div id="st">Не подключено</div>
+<div class="big" id="i">0.0 A</div>
+<div class="g">
+<div>Макс. ток (+)<b id="ip">0</b></div><div>Макс. ток (−)<b id="in">0</b></div>
+<div>Напряжение<b id="v">–</b></div><div>Мин. напряжение<b id="vmin">–</b></div>
+<div>Мощность<b id="p">–</b></div><div>Заряд<b id="soc">–</b></div>
+<div>Ячейки мин / макс<b id="c">–</b></div><div>Температуры, °C<b id="t">–</b></div>
+</div>
+<canvas id="gr" width="700" height="320"></canvas>
+<div>График за всю поездку: оранжевый ток, синий напряжение.</div>
+<pre id="raw"></pre>
+<script>
+const $=id=>document.getElementById(id);
+let rows=[],buf=[],ch,dev,timer,lock;
+try{rows=JSON.parse(localStorage.antlog||'[]')}catch(e){}
+
+function crc(a){let c=0xFFFF;for(const x of a){c^=x;for(let k=0;k<8;k++)c=c&1?(c>>1)^0xA001:c>>1}return c}
+// Только запрос статуса. Никаких команд записи в БМС.
+const q=[0xA1,0x01,0x00,0x00,0xBE], qc=crc(q);
+const REQ=new Uint8Array([0x7E,...q,qc&255,qc>>8,0xAA,0x55]);
+
+function onData(e){
+  const d=new Uint8Array(e.target.value.buffer);
+  if(d[0]==0x7E&&d[1]==0xA1)buf=[];
+  buf.push(...d);
+  if(buf.length<10)return;
+  const n=6+buf[5]+4;
+  if(buf.length<n)return;
+  const f=buf.slice(0,n);buf=[];
+  if(f[n-2]!=0xAA||f[n-1]!=0x55||crc(f.slice(1,n-4))!=(f[n-4]|f[n-3]<<8))return;
+  if(f[2]==0x11)parse(f);
+}
+function parse(f){
+  const u=o=>f[o]|f[o+1]<<8, s=o=>u(o)<<16>>16;
+  const nt=f[8],nc=f[9];let o=34;
+  const cells=[];for(let k=0;k<nc;k++,o+=2)cells.push(u(o)/1000);
+  const temps=[];for(let k=0;k<nt+2;k++,o+=2)temps.push(s(o));
+  const r={t:Date.now(),v:u(o)/100,i:s(o+2)/10,soc:u(o+4),
+    lo:Math.min(...cells),hi:Math.max(...cells),temp:temps.join('/')};
+  rows.push(r);show();
+  if(rows.length%20==0)save();
+  $('raw').textContent='Ячейки: '+cells.map(x=>x.toFixed(3)).join(' ');
+}
+function save(){try{localStorage.antlog=JSON.stringify(rows)}catch(e){$('st').textContent='Память заполнена: скачай CSV и начни новую поездку'}}
+function show(){
+  const r=rows[rows.length-1];
+  let ip=0,im=0,vm=Infinity;
+  for(const x of rows){ip=Math.max(ip,x.i);im=Math.min(im,x.i);vm=Math.min(vm,x.v)}
+  $('ip').textContent=ip.toFixed(1)+' A';$('in').textContent=im.toFixed(1)+' A';
+  if(!r)return;
+  $('i').textContent=r.i.toFixed(1)+' A';$('v').textContent=r.v.toFixed(2)+' В';
+  $('vmin').textContent=vm.toFixed(2)+' В';$('p').textContent=Math.round(r.v*r.i)+' Вт';
+  $('soc').textContent=r.soc+'%';$('c').textContent=r.lo.toFixed(3)+' / '+r.hi.toFixed(3);
+  $('t').textContent=r.temp;
+  draw();
+}
+function draw(){
+  const g=$('gr').getContext('2d');g.clearRect(0,0,700,320);
+  const step=Math.max(1,Math.ceil(rows.length/700));
+  for(const [key,col] of [['v','--v'],['i','--a']]){
+    // берём пик каждого отрезка, чтобы не потерять всплески тока
+    const p=[];for(let k=0;k<rows.length;k+=step){
+      const part=rows.slice(k,k+step).map(x=>x[key]);
+      p.push(part.reduce((a,b)=>Math.abs(b)>Math.abs(a)?b:a))}
+    let mn=Math.min(...p),mx=Math.max(...p);if(mx-mn<1)mx=mn+1;
+    g.strokeStyle=g.fillStyle=getComputedStyle(document.body).getPropertyValue(col);
+    g.lineWidth=3;g.beginPath();
+    p.forEach((y,k)=>g.lineTo(k*700/Math.max(1,p.length-1),300-(y-mn)/(mx-mn)*270));
+    g.stroke();g.font='22px sans-serif';
+    g.fillText(mn.toFixed(1)+' … '+mx.toFixed(1)+(key=='i'?' A':' В'),key=='i'?5:520,22);
+  }
+}
+async function link(){
+  const gatt=await dev.gatt.connect();
+  ch=await (await gatt.getPrimaryService(0xFFE0)).getCharacteristic(0xFFE1);
+  await ch.startNotifications();
+  ch.addEventListener('characteristicvaluechanged',onData);
+  $('st').textContent='Подключено: '+dev.name;
+  clearInterval(timer);
+  timer=setInterval(()=>ch.writeValueWithoutResponse(REQ).catch(()=>{}),500);
+  try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+}
+$('con').onclick=async()=>{
+  try{
+    if(!navigator.bluetooth)throw Error('нужен Chrome на Android и адрес https://');
+    dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'ANT'}],optionalServices:[0xFFE0]});
+    dev.addEventListener('gattserverdisconnected',()=>{clearInterval(timer);save();
+      $('st').textContent='Связь потеряна, переподключаюсь';
+      setTimeout(()=>link().catch(()=>$('st').textContent='Нажми «Подключить БМС»'),2000)});
+    await link();
+  }catch(e){$('st').textContent='Ошибка: '+e.message}
+};
+$('csv').onclick=()=>{
+  const t='\ufefftime;voltage;current;soc;cell_min;cell_max;temps\n'+rows.map(r=>
+    [new Date(r.t).toLocaleString('ru'),r.v,r.i,r.soc,r.lo,r.hi,r.temp].join(';')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([t],{type:'text/csv'}));a.download='ant-log.csv';a.click();
+};
+let armed=0;
+$('clr').onclick=()=>{
+  if(Date.now()-armed>3000){armed=Date.now();$('st').textContent='Нажми ещё раз, чтобы стереть лог';return}
+  rows=[];save();location.reload();
+};
+document.addEventListener('visibilitychange',async()=>{
+  if(document.hidden)save();else if(ch)try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+});
+show();
+</script></body></html>
