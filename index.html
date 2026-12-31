@@ -13,10 +13,14 @@ b{display:block;font-size:24px}
 canvas{width:100%;box-sizing:border-box;margin-top:8px}
 pre{white-space:pre-wrap;word-break:break-all;margin-top:8px;font-size:13px}
 </style></head><body>
-<button id="con">Подключить БМС</button><button id="csv">Скачать CSV</button><button id="clr">Новая поездка</button>
+<button id="con">Подключить БМС</button><button id="csv">Скачать CSV</button><button id="clr">Новая поездка</button><button id="run">Разгон</button><button id="blk">Чёрный экран</button>
+<div id="black" style="display:none;position:fixed;inset:0;background:#000;color:#555;padding:40px;z-index:9">Идёт запись. Двойное нажатие вернёт экран.</div>
 <div id="st">Не подключено</div>
 <div class="big" id="i">0.0 A</div>
+<div id="drag" style="display:none"><pre id="res"></pre></div>
 <div class="g">
+<div>Скорость<b id="sp">–</b></div><div>Макс. скорость<b id="spm">0</b></div>
+<div>Дистанция<b id="di">0.00 км</b></div><div>GPS<b id="acc">выкл</b></div>
 <div>Макс. ток (+)<b id="ip">0</b></div><div>Макс. ток (−)<b id="in">0</b></div>
 <div>Напряжение<b id="v">–</b></div><div>Мин. напряжение<b id="vmin">–</b></div>
 <div>Мощность<b id="p">–</b></div><div>Заряд<b id="soc">–</b></div>
@@ -52,8 +56,8 @@ function parse(f){
   const cells=[];for(let k=0;k<nc;k++,o+=2)cells.push(u(o)/1000);
   const temps=[];for(let k=0;k<nt+2;k++,o+=2)temps.push(s(o));
   const r={t:Date.now(),v:u(o)/100,i:s(o+2)/10,soc:u(o+4),
-    lo:Math.min(...cells),hi:Math.max(...cells),temp:temps.join('/')};
-  rows.push(r);show();
+    spd:fresh(),d:dist,lo:Math.min(...cells),hi:Math.max(...cells),temp:temps.join('/')};
+  rows.push(r);runData(r);show();
   if(rows.length%20==0)save();
   $('raw').textContent='Ячейки: '+cells.map(x=>x.toFixed(3)).join(' ');
 }
@@ -63,6 +67,7 @@ function show(){
   let ip=0,im=0,vm=Infinity;
   for(const x of rows){ip=Math.max(ip,x.i);im=Math.min(im,x.i);vm=Math.min(vm,x.v)}
   $('ip').textContent=ip.toFixed(1)+' A';$('in').textContent=im.toFixed(1)+' A';
+  $('spm').textContent=vmaxGps.toFixed(1)+' км/ч';
   if(!r)return;
   $('i').textContent=r.i.toFixed(1)+' A';$('v').textContent=r.v.toFixed(2)+' В';
   $('vmin').textContent=vm.toFixed(2)+' В';$('p').textContent=Math.round(r.v*r.i)+' Вт';
@@ -97,6 +102,7 @@ async function link(){
   try{lock=await navigator.wakeLock.request('screen')}catch(e){}
 }
 $('con').onclick=async()=>{
+  gps();
   try{
     if(!navigator.bluetooth)throw Error('нужен Chrome на Android и адрес https://');
     dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'ANT'}],optionalServices:[0xFFE0]});
@@ -107,18 +113,88 @@ $('con').onclick=async()=>{
   }catch(e){$('st').textContent='Ошибка: '+e.message}
 };
 $('csv').onclick=()=>{
-  const t='\ufefftime;voltage;current;soc;cell_min;cell_max;temps\n'+rows.map(r=>
-    [new Date(r.t).toLocaleString('ru'),r.v,r.i,r.soc,r.lo,r.hi,r.temp].join(';')).join('\n');
+  const t='\ufefftime;voltage;current;soc;cell_min;cell_max;temps;speed_kmh;distance_km\n'+rows.map(r=>
+    [new Date(r.t).toLocaleString('ru'),r.v,r.i,r.soc,r.lo,r.hi,r.temp,(r.spd||0).toFixed(1),((r.d||0)/1000).toFixed(3)].join(';')).join('\n');
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob([t],{type:'text/csv'}));a.download='ant-log.csv';a.click();
 };
 let armed=0;
 $('clr').onclick=()=>{
   if(Date.now()-armed>3000){armed=Date.now();$('st').textContent='Нажми ещё раз, чтобы стереть лог';return}
-  rows=[];save();location.reload();
+  rows=[];save();localStorage.removeItem('antruns');location.reload();
 };
 document.addEventListener('visibilitychange',async()=>{
   if(document.hidden)save();else if(ch)try{lock=await navigator.wakeLock.request('screen')}catch(e){}
 });
+
+let dist=rows.length?rows[rows.length-1].d||0:0, vmaxGps=rows.reduce((m,x)=>Math.max(m,x.spd||0),0);
+let fix=null,watch=null,run=null,mode=false,runs=[];
+try{runs=JSON.parse(localStorage.antruns||'[]')}catch(e){}
+const fresh=()=>fix&&Date.now()-fix.at<3000?fix.v:0;
+
+function gps(){
+  if(watch!==null)return;
+  if(!navigator.geolocation){$('acc').textContent='нет';return}
+  watch=navigator.geolocation.watchPosition(onGps,e=>{
+      $('acc').textContent={1:'нет разрешения',2:'включи геолокацию',3:'ищу спутники'}[e.code]||'ошибка';
+      if(e.code==1){navigator.geolocation.clearWatch(watch);watch=null}
+    },
+    {enableHighAccuracy:true,maximumAge:0,timeout:30000});
+}
+function onGps(p){
+  const acc=p.coords.accuracy, sp=p.coords.speed;
+  $('acc').textContent='±'+Math.round(acc)+' м';
+  if(sp===null||acc>30)return;
+  const c={t:p.timestamp,at:Date.now(),v:sp*3.6};
+  const dt=fix?(c.t-fix.t)/1000:0;
+  if(c.v>1.5&&dt>0&&dt<5)dist+=sp*dt;
+  if(mode)accel(fix,c);
+  fix=c;vmaxGps=Math.max(vmaxGps,c.v);
+  $('sp').textContent=c.v.toFixed(1)+' км/ч';
+  $('spm').textContent=vmaxGps.toFixed(1)+' км/ч';
+  $('di').textContent=(dist/1000).toFixed(2)+' км';
+}
+// Разгон: старт с места, время между точками GPS интерполируется
+function accel(a,b){
+  if(!a||b.t-a.t>3000){if(run)finish();return}
+  if(!run){
+    if(a.v<1.5&&b.v>=1.5)run={zero:a.t,t0:a.t,first:b,n:0,marks:{},top:0,i:0,v:999,p:0};
+    else return;
+  }else if(!run.n&&b.v>run.first.v){
+    const f=run.first, z=f.t-f.v*(b.t-f.t)/(b.v-f.v);
+    run.t0=Math.min(f.t,Math.max(run.zero,z));run.n=1;
+  }
+  for(let k=10;k<=80;k+=10)
+    if(!run.marks[k]&&a.v<k&&b.v>=k)run.marks[k]=a.t+(k-a.v)/(b.v-a.v)*(b.t-a.t);
+  run.top=Math.max(run.top,b.v);
+  render(run);
+  if(run.marks[80]||b.v<1.5||b.v<run.top-8)finish();
+}
+function runData(r){
+  if(!run)return;
+  if(Math.abs(r.i)>Math.abs(run.i))run.i=r.i;
+  run.v=Math.min(run.v,r.v);
+  if(Math.abs(r.v*r.i)>Math.abs(run.p))run.p=r.v*r.i;
+}
+function text(x){
+  const m=Object.entries(x.marks).map(([k,t])=>'0–'+k+': '+((t-x.t0)/1000).toFixed(1)+' с').join('\n');
+  return (m||'меньше 10 км/ч')+'\nМакс: '+x.top.toFixed(1)+' км/ч, '+x.i.toFixed(1)+' A, '+Math.round(x.p)+' Вт, мин. '+(x.v<999?x.v.toFixed(2)+' В':'–');
+}
+function render(cur){
+  $('res').textContent=(cur?'Заезд идёт\n'+text(cur):'Остановись полностью и стартуй')+
+    runs.map((x,k)=>'\n\nЗаезд '+(runs.length-k)+'\n'+text(x)).join('');
+}
+function finish(){
+  if(run.marks[10]){runs.unshift(run);runs=runs.slice(0,20);
+    try{localStorage.antruns=JSON.stringify(runs)}catch(e){}}
+  run=null;render();
+}
+$('run').onclick=()=>{
+  mode=!mode;run=null;gps();render();
+  $('drag').style.display=mode?'block':'none';
+  $('run').textContent=mode?'Обычный режим':'Разгон';
+};
+$('blk').onclick=()=>$('black').style.display='block';
+$('black').ondblclick=()=>$('black').style.display='none';
 show();
 </script></body></html>
