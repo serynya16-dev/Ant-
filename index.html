@@ -26,6 +26,8 @@ pre{white-space:pre-wrap;color:var(--dim);font-size:13px}
 #cells i{display:block;height:5px;background:var(--grn);border-radius:3px;margin-top:4px}
 </style></head><body>
 <header><button id="mb">☰ Меню</button><div id="st">Не подключено</div><button id="con">Подключить</button></header>
+<button id="geo" style="width:100%;margin-top:8px">📍 Разрешить местоположение</button>
+<div id="geomsg" style="color:var(--amb);margin-top:6px"></div>
 <nav id="menu"><button id="mn">Обычный режим</button><button id="md">Драг-режим</button><button id="mbat">Состояние АКБ</button><button id="inst">Установить приложение</button><button id="blk">Чёрный экран</button><button id="csv">Скачать CSV</button><button id="clr">Новая поездка (стереть лог)</button></nav>
 <div id="black" style="display:none;position:fixed;inset:0;background:#000;color:#555;padding:40px">Идёт запись. Двойное нажатие вернёт экран.</div>
 
@@ -135,10 +137,12 @@ function gps(){
   if(watch!==null||!navigator.geolocation)return;
   watch=navigator.geolocation.watchPosition(onGps,e=>{
     $('acc').textContent={1:'нет разрешения',2:'включи геолокацию',3:'ищу спутники'}[e.code];
-    if(e.code==1){navigator.geolocation.clearWatch(watch);watch=null}
+    if(e.code==1){
+      $('geo').style.display='block';$('geomsg').textContent='Доступ запрещён. Нажми значок слева от адреса → Разрешения → Местоположение → Разрешить, затем обнови страницу. В установленном приложении: удерживай его значок → О приложении → Разрешения.';navigator.geolocation.clearWatch(watch);watch=null}
   },{enableHighAccuracy:true,maximumAge:0,timeout:30000});
 }
 function onGps(p){
+  $('geo').style.display='none';$('geomsg').textContent='';
   const sp=p.coords.speed,a=p.coords.accuracy;
   $('acc').textContent='±'+Math.round(a)+' м';
   if(sp===null||a>30){tree();return}
@@ -213,6 +217,11 @@ $('inst').onclick=async()=>{
   if(prompt_){prompt_.prompt();prompt_=null}
   else $('st').textContent='Открой меню Chrome ⋮ → «Добавить на гл. экран» → «Установить»';
   $('menu').style.display='none';
+};
+$('geo').onclick=()=>{
+  if(!navigator.geolocation){$('geomsg').textContent='Этот браузер не поддерживает GPS';return}
+  if(watch!==null){navigator.geolocation.clearWatch(watch);watch=null}
+  $('geomsg').textContent='Запрашиваю доступ и ищу спутники…';gps();
 };
 $('mb').onclick=()=>$('menu').style.display=$('menu').style.display=='block'?'none':'block';
 $('md').onclick=()=>mode('drag');$('mn').onclick=()=>mode('norm');$('mbat').onclick=()=>mode('bat');
