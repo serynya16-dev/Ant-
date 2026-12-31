@@ -1,6 +1,6 @@
 <!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#101418"><link rel="manifest" href="manifest.json"><link rel="icon" href="icon.svg">
+<meta name="theme-color" content="#101418"><link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png">
 <title>ANT Ride</title>
 <style>
 :root{color-scheme:dark;--bg:#101418;--card:#1b2229;--fg:#eef2f4;--dim:#8d9aa5;--amb:#ffb000;--grn:#35e06a;--red:#ff4a3d;--blu:#4db2ff}
@@ -20,9 +20,13 @@ button{font:inherit;background:var(--card);color:var(--fg);border:0;border-radiu
 #time{color:var(--amb);font-style:italic}
 table{width:100%;border-collapse:collapse;font-size:20px}td,th{padding:6px;border-bottom:2px solid var(--card);text-align:right}th{color:var(--dim);font-size:13px}td:first-child,th:first-child{text-align:left}
 pre{white-space:pre-wrap;color:var(--dim);font-size:13px}
+#cells{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px}
+#cells div{background:var(--card);border-radius:8px;padding:6px;text-align:center;border:2px solid var(--card);font-size:13px;color:var(--dim)}
+#cells b{display:block;font-size:17px;color:var(--fg)}#cells .lo{border-color:var(--blu)}#cells .hi{border-color:var(--amb)}
+#cells i{display:block;height:5px;background:var(--grn);border-radius:3px;margin-top:4px}
 </style></head><body>
 <header><button id="mb">☰ Меню</button><div id="st">Не подключено</div><button id="con">Подключить</button></header>
-<nav id="menu"><button id="mn">Обычный режим</button><button id="md">Драг-режим</button><button id="blk">Чёрный экран</button><button id="csv">Скачать CSV</button><button id="clr">Новая поездка (стереть лог)</button></nav>
+<nav id="menu"><button id="mn">Обычный режим</button><button id="md">Драг-режим</button><button id="mbat">Состояние АКБ</button><button id="inst">Установить приложение</button><button id="blk">Чёрный экран</button><button id="csv">Скачать CSV</button><button id="clr">Новая поездка (стереть лог)</button></nav>
 <div id="black" style="display:none;position:fixed;inset:0;background:#000;color:#555;padding:40px">Идёт запись. Двойное нажатие вернёт экран.</div>
 
 <main id="norm">
@@ -32,12 +36,21 @@ pre{white-space:pre-wrap;color:var(--dim);font-size:13px}
 <div class="g">
 <div>Ток<b id="i">–</b></div><div>Макс. ток<b id="im">–</b></div>
 <div>Напряжение<b id="v">–</b></div><div>Мощность<b id="p">–</b></div>
-<div>Макс. скорость<b id="spm">–</b></div><div>Дистанция<b id="di">–</b></div>
+<div>Макс. мощность<b id="pm">–</b></div><div>Макс. скорость<b id="spm">–</b></div><div>Дистанция<b id="di">–</b></div>
 <div>Расход за 1 км<b id="wh">–</b></div><div>Остаток<b id="ah">–</b></div>
 <div>Ячейки мин / макс<b id="cell">–</b></div><div>Температуры, °C<b id="tmp">–</b></div>
 </div>
 <div class="c">Ток, A</div><canvas id="gi" width="700" height="240"></canvas>
 <div class="c">Напряжение, В</div><canvas id="gv" width="700" height="240"></canvas>
+</main>
+
+<main id="bat" style="display:none">
+<div class="huge" id="bv">–</div><div class="c">вольт на батарее</div>
+<div class="g"><div>Разброс ячеек<b id="bd">–</b></div><div>Средняя ячейка<b id="ba">–</b></div>
+<div>Минимальная<b id="bl">–</b></div><div>Максимальная<b id="bh">–</b></div>
+<div>Заряд<b id="bs">–</b></div><div>Температуры, °C<b id="bt">–</b></div></div>
+<div id="cells">Подключи БМС</div>
+<p class="c">Синяя рамка: минимальная ячейка. Жёлтая: максимальная.</p>
 </main>
 
 <main id="drag" style="display:none">
@@ -51,7 +64,7 @@ pre{white-space:pre-wrap;color:var(--dim);font-size:13px}
 
 <script>
 const $=id=>document.getElementById(id), load=k=>{try{return JSON.parse(localStorage[k]||'[]')}catch(e){return[]}};
-let rows=load('antlog'),runs=load('antruns'),buf=[],ch,dev,timer,lock,fix=null,watch=null,run=null,last=null,drag=false,armed=0;
+let rows=load('antlog'),runs=load('antruns'),buf=[],ch,dev,timer,lock,fix=null,watch=null,run=null,last=null,drag=false,armed=0,cells=[],view='norm',prompt_=null;
 let dist=rows.length?rows[rows.length-1].d||0:0, vmax=rows.reduce((m,x)=>Math.max(m,x.spd||0),0), imax=rows.reduce((m,x)=>Math.max(m,Math.abs(x.i)),0);
 const fresh=()=>fix&&Date.now()-fix.at<3000?fix.v:0;
 const save=()=>{try{localStorage.antlog=JSON.stringify(rows)}catch(e){$('st').textContent='Память полна: скачай CSV и начни новую поездку'}};
@@ -67,7 +80,7 @@ function onData(e){
   const f=buf.slice(0,n);buf=[];
   if(f[2]!=0x11||f[n-2]!=0xAA||f[n-1]!=0x55||crc(f.slice(1,n-4))!=(f[n-4]|f[n-3]<<8))return;
   const u=o=>f[o]|f[o+1]<<8,s=o=>u(o)<<16>>16;
-  let o=34;const cells=[],temps=[];
+  let o=34;const temps=[];cells=[];
   for(let k=0;k<f[9];k++,o+=2)cells.push(u(o)/1000);
   for(let k=0;k<f[8]+2;k++,o+=2)temps.push(s(o));
   let ah=(u(o+16)+u(o+18)*65536)/1e6;
@@ -76,7 +89,7 @@ function onData(e){
   rows.push(r);imax=Math.max(imax,Math.abs(r.i));
   if(run){if(Math.abs(r.i)>run.i)run.i=Math.abs(r.i);run.v=Math.min(run.v,r.v);run.p=Math.max(run.p,Math.abs(r.v*r.i))}
   if(rows.length%20==0){save();graphs()}
-  show();
+  show();battery(r);
 }
 // Расход по последнему километру; рекуперация вычитается
 function whkm(){
@@ -90,12 +103,21 @@ function show(){
   const r=rows[rows.length-1];
   $('spm').textContent=vmax.toFixed(1)+' км/ч';$('di').textContent=(dist/1000).toFixed(2)+' км';
   if(!r)return;
+  $('pm').textContent=Math.round(rows.reduce((m,x)=>Math.max(m,Math.abs(x.v*x.i)),0))+' Вт';
   const w=whkm(),ah=r.ah??60*r.soc/100;
   const set={pc:r.soc+'%',dpc:r.soc+'%',i:r.i.toFixed(1)+' A',im:imax.toFixed(1)+' A',v:r.v.toFixed(2)+' В',p:Math.round(r.v*r.i)+' Вт',
     wh:w?w.toFixed(0)+' Вт·ч/км':'–',range:w>3?'≈ '+Math.round(ah*r.v/w)+' км':'проедь 200 м',ah:ah.toFixed(1)+' А·ч',
     cell:r.lo.toFixed(3)+' / '+r.hi.toFixed(3),tmp:r.temp};
   for(const k in set)$(k).textContent=set[k];
   $('bar').style.width=r.soc+'%';$('bar').style.background=r.soc<20?'var(--red)':'var(--grn)';
+}
+function battery(r){
+  if(view!='bat'||!cells.length)return;
+  const lo=Math.min(...cells),hi=Math.max(...cells);
+  const set={bv:r.v.toFixed(2),bd:Math.round((hi-lo)*1000)+' мВ',ba:(cells.reduce((a,b)=>a+b)/cells.length).toFixed(3)+' В',
+    bl:'№'+(cells.indexOf(lo)+1)+': '+lo.toFixed(3),bh:'№'+(cells.indexOf(hi)+1)+': '+hi.toFixed(3),bs:r.soc+'%',bt:r.temp};
+  for(const k in set)$(k).textContent=set[k];
+  $('cells').innerHTML=cells.map((v,n)=>'<div class="'+(hi>lo&&v==lo?'lo':hi>lo&&v==hi?'hi':'')+'">'+(n+1)+'<b>'+v.toFixed(3)+'</b><i style="width:'+Math.max(5,Math.min(100,(v-3)/1.2*100))+'%"></i></div>').join('');
 }
 function graphs(){
   for(const [id,key,col] of [['gi','i','#ffb000'],['gv','v','#4db2ff']]){
@@ -179,9 +201,21 @@ $('con').onclick=async()=>{
     await link();
   }catch(e){$('st').textContent='Ошибка: '+e.message}
 };
-function mode(d){drag=d;run=null;$('drag').style.display=d?'block':'none';$('norm').style.display=d?'none':'block';$('menu').style.display='none';gps();wake();table(last);tree();if(!d)graphs()}
+function mode(m){
+  view=m;drag=m=='drag';run=null;
+  for(const k of ['norm','drag','bat'])$(k).style.display=k==m?'block':'none';
+  $('menu').style.display='none';gps();wake();table(last);tree();
+  if(m=='norm')graphs();
+  if(rows.length)battery(rows[rows.length-1]);
+}
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();prompt_=e});
+$('inst').onclick=async()=>{
+  if(prompt_){prompt_.prompt();prompt_=null}
+  else $('st').textContent='Открой меню Chrome ⋮ → «Добавить на гл. экран» → «Установить»';
+  $('menu').style.display='none';
+};
 $('mb').onclick=()=>$('menu').style.display=$('menu').style.display=='block'?'none':'block';
-$('md').onclick=()=>mode(true);$('mn').onclick=()=>mode(false);
+$('md').onclick=()=>mode('drag');$('mn').onclick=()=>mode('norm');$('mbat').onclick=()=>mode('bat');
 $('blk').onclick=()=>{$('menu').style.display='none';$('black').style.display='block'};
 $('black').ondblclick=()=>$('black').style.display='none';
 $('csv').onclick=()=>{
